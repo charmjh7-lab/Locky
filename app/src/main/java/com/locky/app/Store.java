@@ -51,15 +51,23 @@ final class Store extends SQLiteOpenHelper {
         return cachedGateCatalog=new GateCatalog(catalogRevision,day,data);
     }
     synchronized JSONArray allPurposes() throws JSONException {
-        if(purposeRows==null)purposeRows=rows("SELECT * FROM purposes ORDER BY rowid");return purposeRows;
+        expirePurposes();if(purposeRows==null)purposeRows=rows("SELECT * FROM purposes ORDER BY rowid");return purposeRows;
+    }
+    synchronized void expirePurposes(){
+        String day=LocalDate.now().toString();
+        if(day.equals(purposeDay))return;
+        int deleted=getWritableDatabase().delete("purposes","expires_day<>'' AND expires_day<?",new String[]{day});
+        purposeDay=day;purposeOrders.clear();if(deleted>0)invalidatePurposes();
+    }
+    boolean phoneStartException(String pkg){return settings.getStringSet("phone-start-exceptions",Set.of()).contains(pkg);
     }
     synchronized void removePurpose(String id){getWritableDatabase().delete("purposes","id=?",new String[]{id});invalidatePurposes();}
     synchronized void removeRule(String pkg){getWritableDatabase().delete("rules","pkg=?",new String[]{pkg});invalidateGateCatalog();}
     long usageRevision(){return usageRevision;}
-    private Store(Context c) { super(c,"locky.db",null,5);context=c; settings=c.getSharedPreferences("locky-settings",0);if(!settings.contains("usage-excluded"))settings.edit().putStringSet("usage-excluded",new HashSet<>(Set.of("com.samsung.android.sidegesturepad"))).apply();settings.registerOnSharedPreferenceChangeListener(gatePreferences);setWriteAheadLoggingEnabled(true); }
+    private Store(Context c) { super(c,"locky.db",null,6);context=c; settings=c.getSharedPreferences("locky-settings",0);if(!settings.contains("usage-excluded"))settings.edit().putStringSet("usage-excluded",new HashSet<>(Set.of("com.samsung.android.sidegesturepad"))).apply();settings.registerOnSharedPreferenceChangeListener(gatePreferences);setWriteAheadLoggingEnabled(true); }
     @Override public synchronized void close(){settings.unregisterOnSharedPreferenceChangeListener(gatePreferences);super.close();}
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE purposes(id TEXT PRIMARY KEY,label TEXT NOT NULL,pkg TEXT NOT NULL DEFAULT '',uri TEXT NOT NULL DEFAULT '',aimless INTEGER NOT NULL DEFAULT 0,scope TEXT NOT NULL DEFAULT '*')");
+        db.execSQL("CREATE TABLE purposes(id TEXT PRIMARY KEY,label TEXT NOT NULL,pkg TEXT NOT NULL DEFAULT '',uri TEXT NOT NULL DEFAULT '',aimless INTEGER NOT NULL DEFAULT 0,scope TEXT NOT NULL DEFAULT '*',expires_day TEXT NOT NULL DEFAULT '')");
         db.execSQL("CREATE TABLE rules(pkg TEXT PRIMARY KEY,label TEXT NOT NULL,mode TEXT NOT NULL,minutes INTEGER NOT NULL)");
         db.execSQL("CREATE TABLE events(id INTEGER PRIMARY KEY AUTOINCREMENT,time INTEGER NOT NULL,kind TEXT NOT NULL,purpose TEXT NOT NULL,pkg TEXT NOT NULL,target TEXT NOT NULL,parent INTEGER NOT NULL DEFAULT 0,aimless INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE usage(id INTEGER PRIMARY KEY AUTOINCREMENT,start INTEGER NOT NULL,end INTEGER NOT NULL,pkg TEXT NOT NULL,label TEXT NOT NULL,managed INTEGER NOT NULL,parent INTEGER NOT NULL DEFAULT 0)");
@@ -89,6 +97,7 @@ final class Store extends SQLiteOpenHelper {
     JSONArray screenUsage(long from,long to) throws JSONException {return ScreenHistory.filter(context,rows("SELECT * FROM usage WHERE end>? AND start<? ORDER BY start,id",""+from,""+to),from,to);}
     JSONArray screenUsage(String pkg,long from,long to) throws JSONException {return ScreenHistory.filter(context,rows("SELECT * FROM usage WHERE pkg=? AND managed=1 AND end>? AND start<? ORDER BY start,id",pkg,""+from,""+to),from,to);}
     @Override public void onUpgrade(SQLiteDatabase db,int old,int next) {
+        if(old<6)db.execSQL("ALTER TABLE purposes ADD COLUMN expires_day TEXT NOT NULL DEFAULT ''");
         if(old<5)createScreenStates(db);
         if(old<4&&next>=4){createBriefingTables(db);db.execSQL("ALTER TABLE usage ADD COLUMN surface TEXT NOT NULL DEFAULT 'unknown'");db.execSQL("ALTER TABLE usage ADD COLUMN rule_mode TEXT NOT NULL DEFAULT 'unknown'");db.execSQL("ALTER TABLE usage ADD COLUMN source TEXT NOT NULL DEFAULT 'legacy'");}
         if(old<3)createQuickRequests(db);
@@ -213,7 +222,7 @@ final class Store extends SQLiteOpenHelper {
     }
     JSONObject rule(String pkg) {try{JSONArray a=rows("SELECT * FROM rules WHERE pkg=?",pkg);return a.length()==0?null:a.getJSONObject(0);}catch(JSONException e){throw new IllegalStateException(e);} }
     synchronized JSONArray purposes(String scope) throws JSONException {
-        String day=LocalDate.now().toString();if(!day.equals(purposeDay)){purposeDay=day;purposeOrders.clear();}
+        expirePurposes();String day=purposeDay;
         JSONArray cached=purposeOrders.get(scope);if(cached!=null)return cached;
         JSONArray all=allPurposes();Map<String,JSONObject> byId=new LinkedHashMap<>();
         for(int i=0;i<all.length();i++){JSONObject p=all.getJSONObject(i);String owner=p.optString("scope");if(owner.equals(scope)||owner.equals(scope.equals("phone")?"phone":"app")||(owner.equals("*")&&scope.equals("phone")))byId.put(p.getString("id"),p);}
@@ -225,8 +234,9 @@ final class Store extends SQLiteOpenHelper {
         return new JSONObject().put("id",id).put("label",label).put("pkg",input.optString("pkg")).put("uri",input.optString("uri")).put("scope",scope).put("aimless",aimless?1:0);
     }
     synchronized JSONObject purpose(JSONObject input,String scope) throws JSONException {
-        JSONObject purpose=purposeData(input,scope);ContentValues values=new ContentValues();
+        expirePurposes();JSONObject purpose=purposeData(input,scope);ContentValues values=new ContentValues();
         for(String key:new String[]{"id","label","pkg","uri","scope"})values.put(key,purpose.getString(key));values.put("aimless",purpose.getInt("aimless"));
+        values.put("expires_day",scope.equals("phone")&&input.optBoolean("todayOnly")?LocalDate.now().toString():"");
         put("purposes",values);return rows("SELECT * FROM purposes WHERE id=?",purpose.getString("id")).getJSONObject(0);
     }
     private static JSONArray checkIds(JSONArray input,JSONArray previous) throws JSONException {
@@ -323,7 +333,7 @@ final class Store extends SQLiteOpenHelper {
     synchronized void citations(long id,JSONArray links){ContentValues v=new ContentValues();v.put("citations",links.toString());getWritableDatabase().update("messages",v,"id=?",new String[]{""+id});}
     synchronized void deleteChat(String id) {SQLiteDatabase d=getWritableDatabase();d.beginTransaction();try {d.delete("quick_requests","chat=?",new String[]{id});d.delete("messages","chat=?",new String[]{id});d.delete("chats","id=?",new String[]{id});d.setTransactionSuccessful();}finally{d.endTransaction();}}
     boolean managed(long time) {return settings.getBoolean("enabled",true)&&Rules.managed(Rules.minute(time,ZoneId.systemDefault()),settings.getInt("start",540),settings.getInt("end",1260));}
-    JSONObject preferences() throws JSONException {return new JSONObject().put("enabled",settings.getBoolean("enabled",true)).put("floatingTimer",settings.getBoolean("floatingTimer",true)).put("start",settings.getInt("start",540)).put("end",settings.getInt("end",1260)).put("reminders",new JSONArray(settings.getString("reminders","[30,20,10,5,1]"))).put("dailyBrief",settings.getBoolean("dailyBrief",true)).put("dailyBriefTime",settings.getInt("dailyBriefTime",540)).put("focusBrief",settings.getBoolean("focusBrief",true)).put("weeklyDay",settings.getInt("weeklyDay",7)).put("model",settings.getString("model","")).put("themeMode",UiTheme.mode(context));}
+    JSONObject preferences() throws JSONException {return new JSONObject().put("phoneStartExceptions",new JSONArray(new ArrayList<>(settings.getStringSet("phone-start-exceptions",Set.of())))).put("enabled",settings.getBoolean("enabled",true)).put("floatingTimer",settings.getBoolean("floatingTimer",true)).put("start",settings.getInt("start",540)).put("end",settings.getInt("end",1260)).put("reminders",new JSONArray(settings.getString("reminders","[30,20,10,5,1]"))).put("dailyBrief",settings.getBoolean("dailyBrief",true)).put("dailyBriefTime",settings.getInt("dailyBriefTime",540)).put("focusBrief",settings.getBoolean("focusBrief",true)).put("weeklyDay",settings.getInt("weeklyDay",7)).put("model",settings.getString("model","")).put("themeMode",UiTheme.mode(context));}
     synchronized void cleanOldUsage() {
         long cutoff=System.currentTimeMillis()-180L*86400000;SQLiteDatabase db=getWritableDatabase();
         db.delete("service_observations","time<?",new String[]{""+cutoff});

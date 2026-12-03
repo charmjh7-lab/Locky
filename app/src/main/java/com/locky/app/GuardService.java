@@ -89,7 +89,7 @@ public final class GuardService extends AccessibilityService {
         else if(Intent.ACTION_USER_PRESENT.equals(a)||Intent.ACTION_SCREEN_ON.equals(a)){
             interactive=getSystemService(PowerManager.class).isInteractive();
             beginScreenObservation();warmGateCatalog();completeUnlock();
-        }else if(Intent.ACTION_TIME_CHANGED.equals(a)||Intent.ACTION_TIMEZONE_CHANGED.equals(a)||Intent.ACTION_DATE_CHANGED.equals(a)){checkpoint();policyChanged();Scheduler.schedule(c);}
+        }else if(Intent.ACTION_TIME_CHANGED.equals(a)||Intent.ACTION_TIMEZONE_CHANGED.equals(a)||Intent.ACTION_DATE_CHANGED.equals(a)){checkpoint();store.expirePurposes();policyChanged();Scheduler.schedule(c);}
     }};
     void screenOff(){
         if(!interactive&&phoneStart!=null&&phoneStart.awaitingUnlock()){WebHost.trace("duplicate screen-off ignored");return;}
@@ -246,6 +246,8 @@ public final class GuardService extends AccessibilityService {
             return focused&&phone.returnFromForeground(false);
         }
         if(!focused)return false;
+        // Only the phone-purpose requirement is deferred. Normal app rules still apply.
+        if(store.phoneStartException(visible.pkg))return false;
         if(!ForegroundPolicy.confirmedEntry(candidates,visible,eventPkg,stateEvent)&&!settled){
             foregroundUncertain=true; // Reuse the existing settled window observation, never an event sender alone.
             return true;
