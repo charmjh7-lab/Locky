@@ -63,10 +63,24 @@ public class FocusBriefingTest {
         s.close();c.deleteDatabase("locky.db");Store.instance=null;
         SQLiteDatabase db=SQLiteDatabase.openOrCreateDatabase(c.getDatabasePath("locky.db"),null);
         db.execSQL("CREATE TABLE usage(id INTEGER PRIMARY KEY,start INTEGER,end INTEGER,pkg TEXT,label TEXT,managed INTEGER,parent INTEGER)");db.execSQL("INSERT INTO usage VALUES(9,100,200,'old.app','기존',1,0)");
-        db.execSQL("CREATE TABLE notes(id TEXT PRIMARY KEY,body TEXT)");db.execSQL("INSERT INTO notes VALUES('memo','보존할 메모')");db.setVersion(3);db.close();
-        s=Store.get(c);assertEquals(5,s.getReadableDatabase().getVersion());assertEquals("보존할 메모",s.rows("SELECT body FROM notes").getJSONObject(0).getString("body"));
+        db.execSQL("CREATE TABLE notes(id TEXT PRIMARY KEY,body TEXT)");db.execSQL("INSERT INTO notes VALUES('memo','보존할 메모')");
+        db.execSQL("CREATE TABLE purposes(id TEXT PRIMARY KEY,label TEXT NOT NULL,pkg TEXT NOT NULL DEFAULT '',uri TEXT NOT NULL DEFAULT '',aimless INTEGER NOT NULL DEFAULT 0,scope TEXT NOT NULL DEFAULT '*')");
+        db.execSQL("INSERT INTO purposes(id,label,scope) VALUES('old-purpose','보존할 목적','phone')");
+        db.setVersion(3);db.close();
+        s=Store.get(c);assertEquals(6,s.getReadableDatabase().getVersion());assertEquals("보존할 메모",s.rows("SELECT body FROM notes").getJSONObject(0).getString("body"));
+        JSONObject preserved=s.rows("SELECT * FROM purposes WHERE id='old-purpose'").getJSONObject(0);
+        assertEquals("보존할 목적",preserved.getString("label"));assertEquals("",preserved.getString("expires_day"));
         assertEquals(9,s.rows("SELECT * FROM usage").getJSONObject(0).getLong("id"));assertEquals("legacy",s.rows("SELECT * FROM usage").getJSONObject(0).getString("source"));
         assertEquals(1,FocusPeriods.history(s).length());assertTrue(FocusPeriods.history(s).getJSONObject(0).getLong("effective")>200);
+    }
+    @Test public void todayOnlyPurposesExpireWithoutRemovingPermanentPresets() throws Exception {
+        JSONObject permanent=s.purpose(new JSONObject().put("id","permanent").put("label","계속 저장"),"phone");
+        JSONObject today=s.purpose(new JSONObject().put("id","today").put("label","오늘만").put("todayOnly",true),"phone");
+        assertEquals("",permanent.getString("expires_day"));assertEquals(LocalDate.now().toString(),today.getString("expires_day"));
+        s.getWritableDatabase().execSQL("UPDATE purposes SET expires_day=? WHERE id='today'",new Object[]{LocalDate.now().minusDays(1).toString()});
+        s.close();Store.instance=null;s=Store.get(c);
+        assertTrue(s.purposes("phone").toString().contains("permanent"));assertFalse(s.allPurposes().toString().contains("\"id\":\"today\""));
+        assertEquals(0,s.rows("SELECT id FROM purposes WHERE id='today'").length());
     }
     @Test public void redundantSettingsDoNotAppendAndReopenRepairsPreferenceProjection() throws Exception {
         int before=FocusPeriods.history(s).length();s.saveFocus(true,540,1260,"user");assertEquals(before,FocusPeriods.history(s).length());
