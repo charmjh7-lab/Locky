@@ -116,10 +116,23 @@ jobs:
           expected=$(keytool -exportcert -keystore signing/personal.p12 -alias locky -storepass locky-personal | sha256sum | cut -d' ' -f1)
           actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' distribution/signature.txt)
           test "$actual" = "$expected"
+          # Compare against the last actually published APK, not just the source keystore.
+          previous_tag=$(gh release view --json tagName --jq .tagName)
+          previous_dir=$(mktemp -d)
+          gh release download "$previous_tag" --pattern Locky.apk --dir "$previous_dir"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$previous_dir/Locky.apk" > "$previous_dir/signature.txt"
+          previous_cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$previous_dir/signature.txt")
+          test "$actual" = "$previous_cert"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$previous_dir/Locky.apk" > "$previous_dir/package.txt"
+          previous_code=$(sed -n "s/^package: .*versionCode='\([0-9]*\)'.*/\1/p" "$previous_dir/package.txt")
+          echo "Previous APK: $previous_tag versionCode=$previous_code signer=$previous_cert"
+          test -n "$previous_code"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging distribution/Locky.apk > distribution/package.txt
           version_code=$(sed -n "s/.*versionCode \([0-9]*\);.*/\1/p" app/build.gradle)
           expected_version=$(sed -n "s/.*versionName '\([^']*\)'.*/\1/p" app/build.gradle)
           grep -Fq "name='com.locky.app' versionCode='$version_code' versionName='$expected_version'" distribution/package.txt
+          test "$version_code" -gt "$previous_code"
+          echo "New APK: versionCode=$version_code versionName=$expected_version signer=$actual"
           unzip -t distribution/Locky.apk > /dev/null
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump resources distribution/Locky.apk | grep -q 'locky_icon_foreground'
           (cd distribution && sha256sum Locky.apk > SHA256SUMS.txt)
